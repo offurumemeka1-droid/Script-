@@ -1,0 +1,38 @@
+name: Extract Book ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check ZIP file
+        run: |
+          ls -lah
+          test -f "book.zip" || {
+            echo "book.zip not found"
+            exit 1
+          }
+          unzip -t "book.zip"
+
+      - name: Extract ZIP
+        run: |
+          mkdir -p another-extracted
+          unzip -o "book.zip" -d another-extracted/
+
+      - name: Commit extracted files
+        run: |
+          git add another-extracted/
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "Extract book.zip"
+          git push
