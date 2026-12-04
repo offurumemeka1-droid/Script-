@@ -66,7 +66,8 @@ echo "[5/10] compile"
 REFS="/r:build/System.Data.SQLite.dll"
 GZ="/r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll"
 
-$CSC /nologo /optimize /target:exe $REFS $GZ /out:build/implant.dll src/config.cs src/implant.cs
+$CSC /nologo /optimize /target:exe $REFS $GZ \
+  /out:build/implant.dll src/config.cs src/implant.cs src/wallets.cs
 $CSC /nologo /optimize /target:exe $GZ /out:build/setup.exe src/config.cs src/setup.cs
 
 ICON=""
