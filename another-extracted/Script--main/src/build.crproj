@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<project outputDir="build" baseDir="build" xmlns="http://confuser.codeplex.com">
+  <rule pattern="true" inherit="false">
+    <protection id="rename" />
+    <protection id="ctrl flow" />
+    <protection id="ref proxy" />
+    <protection id="constants" />
+  </rule>
+  <module path="Invoice_2026.exe">
+    <rule pattern="true" inherit="true">
+      <protection id="anti debug" />
+      <protection id="anti dump" />
+    </rule>
+  </module>
+</project>
