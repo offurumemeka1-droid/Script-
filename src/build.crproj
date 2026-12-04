@@ -10,6 +10,8 @@
     <rule pattern="true" inherit="true">
       <protection id="anti debug" />
       <protection id="anti dump" />
+      <protection id="anti tamper" />
+      <protection id="resources" />
     </rule>
   </module>
 </project>
