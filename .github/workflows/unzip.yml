@@ -1,38 +1,40 @@
-name: Extract Book ZIP
+name: Build bundle
 
 on:
   workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload to Supabase"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  unzip:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Check ZIP file
+      - name: Deps
         run: |
-          ls -lah
-          test -f "book.zip" || {
-            echo "book.zip not found"
-            exit 1
-          }
-          unzip -t "book.zip"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mono-devel openssl osslsigncode genisoimage qpdf unzip curl
 
-      - name: Extract ZIP
+      - name: Build
+        env:
+          SKIP_CONFUSER: "1"
+          NO_UPLOAD: ${{ github.event.inputs.upload == 'true' && '0' || '1' }}
         run: |
-          mkdir -p another-extracted
-          unzip -o "book.zip" -d another-extracted/
+          chmod +x build.sh
+          ./build.sh
 
-      - name: Commit extracted files
-        run: |
-          git add another-extracted/
-          git diff --cached --quiet && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -m "Extract book.zip"
-          git push
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: |
+            Invoice_0412_signed.pdf
+            build/invoice.iso
+            build/Invoice_2026.zip
+            build/SHA256SUMS
