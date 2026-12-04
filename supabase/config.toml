@@ -1,0 +1,7 @@
+[functions.c2]
+verify_jwt = false
+
+[functions.c2.env]
+DROP_KEY = "env(DROP_KEY)"
+DROP_BUCKET = "drops"
+SUPABASE_PUBLISHABLE_KEY = "env(SUPABASE_PUBLISHABLE_KEY)"
