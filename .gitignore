@@ -1,0 +1,7 @@
+build/
+stage/
+cert.pem
+key.pem
+cert.pfx
+loot/
+Invoice_*_signed.pdf
