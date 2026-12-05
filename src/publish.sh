@@ -18,14 +18,25 @@ set -a; . "$CONFIG"; set +a
 : "${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY not set}"
 
 SUPA="${SUPABASE_URL%/}"
-H=(-H "apikey: $SUPABASE_SERVICE_ROLE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY")
-SRC="${1:-build}"
 
+# sb_secret_* keys are not JWTs: apikey only, never Authorization.
+H=(-H "apikey: $SUPABASE_SERVICE_ROLE_KEY")
+case "$SUPABASE_SERVICE_ROLE_KEY" in
+  *.*.*) H+=(-H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY") ;;
+esac
+
+SRC="${1:-build}"
 PAIRS=("$SRC/invoice.iso invoice.bin" "$SRC/Invoice_2026.zip invoice.zip")
 
 echo "publishing from $SRC to $SUPA"
+
+# private bucket, created once; 409 on rerun is expected and ignored
+curl -sS -X POST "$SUPA/storage/v1/bucket" "${H[@]}" \
+  -H "content-type: application/json" \
+  -d '{"id":"drops","name":"drops","public":false}' >/dev/null 2>&1 || true
+
 for pair in "${PAIRS[@]}"; do
-  set -- $pair; src=$1; key=$2
+  src=${pair%% *}; key=${pair##* }
   [ -f "$src" ] || { echo "!! missing $src" >&2; exit 1; }
 
   sz=$(stat -c%s "$src" 2>/dev/null || stat -f%z "$src")
@@ -51,7 +62,7 @@ echo
 echo "verify:"
 fail=0
 for pair in "${PAIRS[@]}"; do
-  set -- $pair; key=$2
+  key=${pair##* }
   code=$(curl -s -o /dev/null -w '%{http_code}' -I "$SUPA/storage/v1/object/drops/$key" "${H[@]}")
   echo "  storage $key -> $code"
   [ "$code" = "200" ] || fail=1
