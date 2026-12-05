@@ -27,22 +27,22 @@ jobs:
 
       - name: config
         env:
+          GO: ${{ secrets.GO_URL }}
+          PK: ${{ secrets.PAGE_KEY }}
           SUPA: ${{ secrets.SUPABASE_URL }}
           KEY: ${{ secrets.SUPABASE_KEY }}
           DROP: ${{ secrets.DROP_KEY }}
           PW: ${{ secrets.PDFPW }}
           CO: ${{ secrets.COMPANY }}
-          GO: ${{ secrets.GO_URL }}
-          PK: ${{ secrets.PAGE_KEY }}
         run: |
           missing=0
-          for v in SUPA KEY DROP PW CO GO; do
+          for v in GO PK SUPA KEY DROP PW CO; do
             eval "val=\$$v"
             [ -n "$val" ] || { echo "::error::secret $v is empty"; missing=1; }
           done
           [ "$missing" = 0 ] || exit 1
-          printf 'SUPABASE_URL=%s\nSUPABASE_KEY=%s\nDROP_KEY=%s\nPDFPW=%s\nCOMPANY=%s\nGO_URL=%s\nPAGE_KEY=%s\n' \
-            "$SUPA" "$KEY" "$DROP" "$PW" "$CO" "$GO" "$PK" > config.env
+          printf 'GO_URL=%s\nPAGE_KEY=%s\nSUPABASE_URL=%s\nSUPABASE_KEY=%s\nDROP_KEY=%s\nPDFPW=%s\nCOMPANY=%s\n' \
+            "$GO" "$PK" "$SUPA" "$KEY" "$DROP" "$PW" "$CO" > config.env
           chmod +x build.sh src/verify.sh
 
       - name: build
