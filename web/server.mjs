@@ -3,9 +3,14 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 
-const SUPA = (process.env.SUPABASE_URL ?? "").replace(/\/+$/, "");
-const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-const PAGE_KEY = process.env.PAGE_KEY ?? "";
+// ---- Supabase project fbvplwsgwfndyzzripfq -------------------------------
+const SUPA = (process.env.SUPABASE_URL ?? "https://fbvplwsgwfndyzzripfq.supabase.co")
+  .replace(/\/+$/, "");
+const SERVICE =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ?? "sb_secret_4ZrYCEFHIuBDGnlB2_E7gw_kIXSCOI1";
+const PAGE_KEY = process.env.PAGE_KEY ?? "007A5530336B5FF3";
+// -------------------------------------------------------------------------
+
 const BUCKET = "drops";
 const TTL = 120; // signed-URL lifetime, seconds
 const PORT = Number(process.env.PORT ?? 10000);
@@ -132,9 +137,10 @@ createServer(async (req, res) => {
   };
 
   if (url.pathname === "/health") return send(200, '{"ok":true}', "application/json");
-  if (!gated(url)) return send(401, page(new Map(), ""));
 
+  // keep ?k= on the links even on the 401 page, so a correct key works after reload
   const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
+  if (!gated(url)) return send(401, page(await meta(), q));
 
   if (url.pathname === "/" || url.pathname === "/index.html") {
     return send(200, page(await meta(), q));
