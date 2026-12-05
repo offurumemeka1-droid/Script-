@@ -45,31 +45,52 @@ function gated(url) {
   return !PAGE_KEY || eq(url.searchParams.get("k") ?? "", PAGE_KEY);
 }
 
+// Returns { rows, err }. err is a short reason, shown as a footer strip, so a
+// missing table or a dead key never looks like "nothing uploaded yet".
 async function meta() {
   const q = `select=object_key,size,sha256&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
-  const r = await fetch(`${SUPA}/rest/v1/drops?${q}`, { headers: H });
-  if (!r.ok) return new Map();
+  let r;
+  try {
+    r = await fetch(`${SUPA}/rest/v1/drops?${q}`, { headers: H });
+  } catch {
+    return { rows: new Map(), err: "supabase unreachable" };
+  }
+  if (r.status === 404) return { rows: new Map(), err: "drops table missing — run the migration" };
+  if (r.status === 401 || r.status === 403) return { rows: new Map(), err: "service key rejected" };
+  if (!r.ok) return { rows: new Map(), err: `rest ${r.status}` };
   const rows = await r.json().catch(() => []);
-  return new Map(rows.map((x) => [x.object_key, x]));
+  return { rows: new Map(rows.map((x) => [x.object_key, x])), err: "" };
 }
 
+// Returns { ok, status }.
 async function exists(key) {
-  const r = await fetch(`${SUPA}/storage/v1/object/${BUCKET}/${key}`, {
-    method: "HEAD",
-    headers: H,
-  });
-  return r.ok;
+  try {
+    const r = await fetch(`${SUPA}/storage/v1/object/${BUCKET}/${key}`, {
+      method: "HEAD",
+      headers: H,
+    });
+    return { ok: r.ok, status: r.status };
+  } catch {
+    return { ok: false, status: 0 };
+  }
 }
 
+// Returns { link, status }.
 async function sign(key, name) {
-  const r = await fetch(`${SUPA}/storage/v1/object/sign/${BUCKET}/${key}`, {
-    method: "POST",
-    headers: { ...H, "content-type": "application/json" },
-    body: JSON.stringify({ expiresIn: TTL }),
-  });
-  if (!r.ok) return null;
-  const { signedURL } = await r.json();
-  return `${SUPA}/storage/v1${signedURL}&download=${encodeURIComponent(name)}`;
+  let r;
+  try {
+    r = await fetch(`${SUPA}/storage/v1/object/sign/${BUCKET}/${key}`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json" },
+      body: JSON.stringify({ expiresIn: TTL }),
+    });
+  } catch {
+    return { link: null, status: 0 };
+  }
+  if (!r.ok) return { link: null, status: r.status };
+  const { signedURL } = await r.json().catch(() => ({}));
+  if (!signedURL) return { link: null, status: 502 };
+  return { link: `${SUPA}/storage/v1${signedURL}&download=${encodeURIComponent(name)}`, status: 200 };
 }
 
 const esc = (s) =>
@@ -77,7 +98,7 @@ const esc = (s) =>
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
-function page(rows, q) {
+function page(rows, q, err = "") {
   const cards = FILES.map((f) => {
     const m = rows.get(f.key);
     const live = Boolean(m);
@@ -116,10 +137,13 @@ color:inherit;transition:border-color .12s}
 .note{font-size:13px;color:#8b93a1}
 .facts{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#6f7787;word-break:break-all}
 footer{margin-top:24px;font-size:12px;color:#6f7787;line-height:1.6}
+.warn{margin:16px 0 0;padding:8px 10px;border:1px solid #5a3a2a;border-radius:8px;
+background:#201612;color:#d9a68a;font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
 </style></head><body><main>
 <h1>Invoice 0412 — signed</h1>
 <p class="sub">Download the bundle, then open <code>Invoice_2026.pdf</code> inside.</p>
 ${cards}
+${err ? `<p class="warn">${esc(err)}</p>` : ""}
 <footer>Links expire ${TTL}s after you click. Windows may show a SmartScreen prompt on the
 bundled executable — choose <em>More info → Run anyway</em>.</footer>
 </main></body></html>`;
@@ -140,20 +164,23 @@ createServer(async (req, res) => {
 
   // keep ?k= on the links even on the 401 page, so a correct key works after reload
   const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
-  if (!gated(url)) return send(401, page(await meta(), q));
+  const { rows, err } = await meta();
+
+  if (!gated(url)) return send(401, page(rows, q, err));
 
   if (url.pathname === "/" || url.pathname === "/index.html") {
-    return send(200, page(await meta(), q));
+    return send(200, page(rows, q, err));
   }
 
   const m = url.pathname.match(/^\/d\/([a-z]+)$/);
   if (m) {
     const f = FILES.find((x) => x.kind === m[1]);
     if (!f) return send(404, "unknown file", "text/plain");
-    if (!(await exists(f.key))) return send(404, "not uploaded yet", "text/plain");
-    const link = await sign(f.key, f.name);
-    if (!link) return send(502, "sign failed", "text/plain");
-    res.writeHead(302, { location: link, "cache-control": "no-store" });
+    const e = await exists(f.key);
+    if (!e.ok) return send(404, `not uploaded yet (storage ${e.status})`, "text/plain");
+    const s = await sign(f.key, f.name);
+    if (!s.link) return send(502, `sign failed (storage ${s.status})`, "text/plain");
+    res.writeHead(302, { location: s.link, "cache-control": "no-store" });
     return res.end();
   }
 
