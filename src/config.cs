@@ -49,7 +49,12 @@ static class H {
         r.KeepAlive = false;
         r.Proxy = null;
         r.AllowAutoRedirect = true;
-        if (C.Pub.Length > 0) r.Headers.Add("apikey", C.Pub);
+        // apikey gets past the gateway; Authorization is belt-and-braces for the
+        // case where verify_jwt gets flipped back on. Neither is the gate - that is X-Drop-Key.
+        if (C.Pub.Length > 0) {
+            r.Headers.Add("apikey", C.Pub);
+            r.Headers.Add("Authorization", "Bearer " + C.Pub);
+        }
         if (C.Key.Length > 0) r.Headers.Add("X-Drop-Key", C.Key);
         return r;
     }
