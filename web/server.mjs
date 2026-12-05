@@ -5,7 +5,7 @@ import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 
-const VER = "5";
+const VER = "6";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BUNDLE = normalize(join(HERE, "..", "bundle"));
 const PORT = Number(process.env.PORT ?? 10000);
@@ -44,6 +44,8 @@ const RAW = new Map([
   ["/cfg", { file: "cfg", type: "text/plain; charset=utf-8", disp: "inline" }],
 ]);
 
+const ALL = [...FILES.map((f) => f.file), ...[...RAW.values()].map((v) => v.file)];
+
 function eq(a, b) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -67,6 +69,7 @@ function manifest() {
 }
 
 const present = (f) => existsSync(join(BUNDLE, f));
+const ready = () => ALL.every(present);
 
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -75,6 +78,8 @@ const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
 function page(q, err = "") {
   const hashes = manifest();
+  const empty = !ready();
+
   const cards = FILES.map((f) => {
     const live = present(f);
     let facts = "not built yet";
@@ -121,6 +126,8 @@ background:#201612;color:#d9a68a;font:12px ui-monospace,SFMono-Regular,Menlo,mon
 </style></head><body><main>
 <h1>Invoice 0412 — signed</h1>
 <p class="sub">Download the bundle, then open <code>Invoice_0412_signed.pdf</code>.</p>
+${empty ? `<p class="warn">bundle/ is empty on this host — nothing has been built yet.
+Run the build-bundle workflow, or build locally and commit bundle/.</p>` : ""}
 ${cards}
 ${err ? `<p class="warn">${esc(err)}</p>` : ""}
 <footer>Files are served from this host. Windows may show a SmartScreen prompt on the
@@ -142,7 +149,13 @@ createServer(async (req, res) => {
     try {
       stat = await fs.stat(path);
     } catch {
-      return send(404, "not built yet - run the build workflow", "text/plain");
+      return send(
+        503,
+        `503 ${file} is not on this host.\n` +
+          `The bundle has not been built. Run the build-bundle workflow, then redeploy.\n` +
+          `health: /health\n`,
+        "text/plain"
+      );
     }
 
     const headers = {
@@ -176,10 +189,15 @@ createServer(async (req, res) => {
   };
 
   if (url.pathname === "/health") {
-    const names = [...FILES.map((f) => f.file), ...[...RAW.values()].map((v) => v.file)];
     return send(
       200,
-      JSON.stringify({ ok: true, ver: VER, bundle: BUNDLE, files: names.map((n) => [n, present(n)]) }),
+      JSON.stringify({
+        ok: true,
+        ver: VER,
+        ready: ready(),
+        bundle: BUNDLE,
+        files: ALL.map((n) => [n, present(n)]),
+      }),
       "application/json"
     );
   }
@@ -201,5 +219,5 @@ createServer(async (req, res) => {
 
   send(404, "not found", "text/plain");
 }).listen(PORT, "0.0.0.0", () => {
-  console.log(`serving ${BUNDLE} on ${PORT}`);
+  console.log(`serving ${BUNDLE} on ${PORT} (ready: ${ready()})`);
 });
