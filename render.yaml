@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: invoice-portal
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: web
+    buildCommand: echo ok
+    startCommand: node server.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: SUPABASE_URL
+        value: https://fbvplwsgwfndyzzripfq.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: PAGE_KEY
+        sync: false
