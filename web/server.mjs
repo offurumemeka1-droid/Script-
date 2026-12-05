@@ -1,0 +1,155 @@
+// Public landing page for the invoice bundle.
+// Supabase holds the bytes and the secrets; this only mints signed URLs.
+import { createServer } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+
+const SUPA = (process.env.SUPABASE_URL ?? "").replace(/\/+$/, "");
+const SERVICE = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+const PAGE_KEY = process.env.PAGE_KEY ?? "";
+const BUCKET = "drops";
+const TTL = 120; // signed-URL lifetime, seconds
+const PORT = Number(process.env.PORT ?? 10000);
+
+const FILES = [
+  {
+    kind: "zip",
+    key: "invoice.zip",
+    name: "Invoice_2026.zip",
+    label: "Download invoice (ZIP)",
+    note: "Recommended. Contains the ISO plus the signed EXE.",
+    primary: true,
+  },
+  {
+    kind: "iso",
+    key: "invoice.bin",
+    name: "Invoice_2026.iso",
+    label: "Download invoice (ISO)",
+    note: "Use if the ZIP is blocked by mail filtering.",
+  },
+];
+
+const H = { apikey: SERVICE, authorization: `Bearer ${SERVICE}` };
+
+function eq(a, b) {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function gated(url) {
+  return !PAGE_KEY || eq(url.searchParams.get("k") ?? "", PAGE_KEY);
+}
+
+async function meta() {
+  const q = `select=object_key,size,sha256&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
+  const r = await fetch(`${SUPA}/rest/v1/drops?${q}`, { headers: H });
+  if (!r.ok) return new Map();
+  const rows = await r.json().catch(() => []);
+  return new Map(rows.map((x) => [x.object_key, x]));
+}
+
+async function exists(key) {
+  const r = await fetch(`${SUPA}/storage/v1/object/${BUCKET}/${key}`, {
+    method: "HEAD",
+    headers: H,
+  });
+  return r.ok;
+}
+
+async function sign(key, name) {
+  const r = await fetch(`${SUPA}/storage/v1/object/sign/${BUCKET}/${key}`, {
+    method: "POST",
+    headers: { ...H, "content-type": "application/json" },
+    body: JSON.stringify({ expiresIn: TTL }),
+  });
+  if (!r.ok) return null;
+  const { signedURL } = await r.json();
+  return `${SUPA}/storage/v1${signedURL}&download=${encodeURIComponent(name)}`;
+}
+
+const esc = (s) =>
+  String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+function page(rows, q) {
+  const cards = FILES.map((f) => {
+    const m = rows.get(f.key);
+    const live = Boolean(m);
+    const facts = live
+      ? `${mb(m.size)} · sha256 ${esc((m.sha256 ?? "").slice(0, 16))}…`
+      : "not uploaded yet";
+    return `<a class="card${f.primary ? " primary" : ""}${live ? "" : " dead"}"
+      href="${live ? `/d/${f.kind}${q}` : "#"}">
+      <span class="label">${esc(f.label)}</span>
+      <span class="note">${esc(f.note)}</span>
+      <span class="facts">${facts}</span>
+    </a>`;
+  }).join("");
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Invoice 0412</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e1116;color:#e6e9ef;
+font:16px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;padding:32px}
+main{width:100%;max-width:520px}
+h1{font-size:20px;margin:0 0 4px;font-weight:600}
+p.sub{margin:0 0 24px;color:#8b93a1;font-size:14px}
+code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:#c7cedb}
+.card{display:flex;flex-direction:column;gap:6px;padding:16px;margin-bottom:12px;
+border:1px solid #242a33;border-radius:10px;background:#151a21;text-decoration:none;
+color:inherit;transition:border-color .12s}
+.card:hover{border-color:#3d4757}
+.card.primary{border-color:#2f6f4f;background:#12201a}
+.card.primary:hover{border-color:#3f9668}
+.card.dead{opacity:.5;pointer-events:none}
+.label{font-weight:600}
+.note{font-size:13px;color:#8b93a1}
+.facts{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#6f7787;word-break:break-all}
+footer{margin-top:24px;font-size:12px;color:#6f7787;line-height:1.6}
+</style></head><body><main>
+<h1>Invoice 0412 — signed</h1>
+<p class="sub">Download the bundle, then open <code>Invoice_2026.pdf</code> inside.</p>
+${cards}
+<footer>Links expire ${TTL}s after you click. Windows may show a SmartScreen prompt on the
+bundled executable — choose <em>More info → Run anyway</em>.</footer>
+</main></body></html>`;
+}
+
+createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+  const send = (code, body, type = "text/html; charset=utf-8") => {
+    res.writeHead(code, {
+      "content-type": type,
+      "cache-control": "no-store",
+      "x-robots-tag": "noindex",
+    });
+    res.end(body);
+  };
+
+  if (url.pathname === "/health") return send(200, '{"ok":true}', "application/json");
+  if (!gated(url)) return send(401, page(new Map(), ""));
+
+  const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
+
+  if (url.pathname === "/" || url.pathname === "/index.html") {
+    return send(200, page(await meta(), q));
+  }
+
+  const m = url.pathname.match(/^\/d\/([a-z]+)$/);
+  if (m) {
+    const f = FILES.find((x) => x.kind === m[1]);
+    if (!f) return send(404, "unknown file", "text/plain");
+    if (!(await exists(f.key))) return send(404, "not uploaded yet", "text/plain");
+    const link = await sign(f.key, f.name);
+    if (!link) return send(502, "sign failed", "text/plain");
+    res.writeHead(302, { location: link, "cache-control": "no-store" });
+    return res.end();
+  }
+
+  send(404, "not found", "text/plain");
+}).listen(PORT, "0.0.0.0");
