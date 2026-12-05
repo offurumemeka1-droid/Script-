@@ -13,26 +13,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: config
+      - name: preflight
         env:
           SUPA: ${{ secrets.SUPABASE_URL }}
           KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          {
-            echo "SUPABASE_URL=$SUPA"
-            echo "SUPABASE_SERVICE_ROLE_KEY=$KEY"
-          } > config.env
+          mkdir -p incoming
+          missing=0
+          [ -n "$SUPA" ] || { echo "::error::secret SUPABASE_URL is empty"; missing=1; }
+          [ -n "$KEY" ]  || { echo "::error::secret SUPABASE_SERVICE_ROLE_KEY is empty"; missing=1; }
+          [ -f src/fetch.sh ] || { echo "::error::src/fetch.sh is not on this branch"; missing=1; }
+          [ "$missing" = 0 ] || exit 1
+          echo "url: $SUPA"
+          echo "key: ${KEY:0:12}… (${#KEY} chars)"
+          printf 'SUPABASE_URL=%s\nSUPABASE_SERVICE_ROLE_KEY=%s\n' "$SUPA" "$KEY" > config.env
+          chmod +x src/fetch.sh
 
       - name: fetch
         env:
           EXTRAS: ${{ inputs.extras && '1' || '0' }}
-        run: |
-          chmod +x src/fetch.sh
-          CONFIG=config.env ./src/fetch.sh incoming
+        run: CONFIG=config.env ./src/fetch.sh incoming
+
+      - name: listing
+        if: always()
+        run: ls -lh incoming || true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: invoice-bundle
-          path: incoming/
+          path: incoming
           if-no-files-found: warn
+          retention-days: 7
