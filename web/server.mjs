@@ -1,50 +1,39 @@
-// Public landing page for the invoice bundle.
-// Supabase holds the bytes and the secrets; this only mints signed URLs.
+// Landing page. Serves the bundle from ../bundle - no Supabase, no signing.
 import { createServer } from "node:http";
+import { createReadStream, existsSync, readFileSync, promises as fs } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 
-const VER = "3";
-
-// ---- Supabase project fbvplwsgwfndyzzripfq -------------------------------
-const SUPA = (process.env.SUPABASE_URL ?? "https://fbvplwsgwfndyzzripfq.supabase.co")
-  .replace(/\/+$/, "");
-
-const SERVICE = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
-const SERVICE_SET = SERVICE.length > 0;
-const NO_KEY = "SUPABASE_SERVICE_ROLE_KEY not set on Render";
+const VER = "4";
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BUNDLE = normalize(join(HERE, "..", "bundle"));
+const PORT = Number(process.env.PORT ?? 10000);
 
 const PAGE_KEY = (process.env.PAGE_KEY ?? "").trim() || "007A5530336B5FF3";
-
-// sb_secret_ keys are not JWTs: they belong in apikey only. Sending one in
-// Authorization as well makes PostgREST try to verify it as a JWT and 401.
-const IS_JWT = SERVICE_SET && SERVICE.split(".").length === 3;
-
-function hd(extra) {
-  const h = SERVICE_SET ? { apikey: SERVICE } : {};
-  if (IS_JWT) h.authorization = `Bearer ${SERVICE}`;
-  return extra ? { ...h, ...extra } : h;
-}
-// -------------------------------------------------------------------------
-
-const BUCKET = "drops";
-const TTL = 120;
-const PORT = Number(process.env.PORT ?? 10000);
 
 const FILES = [
   {
     kind: "zip",
-    key: "invoice.zip",
-    name: "Invoice_2026.zip",
+    file: "Invoice_2026.zip",
+    type: "application/zip",
     label: "Download invoice (ZIP)",
     note: "Recommended. Contains the ISO plus the signed EXE.",
     primary: true,
   },
   {
     kind: "iso",
-    key: "invoice.bin",
-    name: "Invoice_2026.iso",
+    file: "Invoice_2026.iso",
+    type: "application/x-iso9660-image",
     label: "Download invoice (ISO)",
     note: "Use if the ZIP is blocked by mail filtering.",
+  },
+  {
+    kind: "pdf",
+    file: "Invoice_0412_signed.pdf",
+    type: "application/pdf",
+    label: "Download the invoice (PDF)",
+    note: "Signed and encrypted. Open this first.",
   },
 ];
 
@@ -58,88 +47,37 @@ function gated(url) {
   return !PAGE_KEY || eq(url.searchParams.get("k") ?? "", PAGE_KEY);
 }
 
-// Returns { rows, err }. Cosmetic only - never decides whether a button works.
-async function meta() {
-  if (!SERVICE_SET) return { rows: new Map(), err: NO_KEY };
-  const suffix = `&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
-
-  let r;
-  try {
-    r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size,sha256${suffix}`, { headers: hd() });
-    // an older table without sha256 should cost us the hash, not the page
-    if (r.status === 400) {
-      r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size${suffix}`, { headers: hd() });
-    }
-  } catch {
-    return { rows: new Map(), err: "supabase unreachable" };
-  }
-  if (r.status === 404) return { rows: new Map(), err: "drops table missing - run the migration" };
-  if (r.status === 401 || r.status === 403) return { rows: new Map(), err: "service key rejected" };
-  if (!r.ok) return { rows: new Map(), err: `rest ${r.status}` };
-  const rows = await r.json().catch(() => []);
-  return { rows: new Map(rows.map((x) => [x.object_key, x])), err: "" };
-}
-
-// Returns { ok, status }.
-async function exists(key) {
-  try {
-    const r = await fetch(`${SUPA}/storage/v1/object/${BUCKET}/${key}`, {
-      method: "HEAD",
-      headers: hd(),
-    });
-    return { ok: r.ok, status: r.status };
-  } catch {
-    return { ok: false, status: 0 };
-  }
-}
-
-// The source of truth for the buttons: the bytes, not the index row.
-async function presence() {
+// name -> hash, from bundle/SHA256SUMS. Cosmetic only.
+function manifest() {
   const out = new Map();
-  await Promise.all(FILES.map(async (f) => out.set(f.key, await exists(f.key))));
+  try {
+    for (const line of readFileSync(join(BUNDLE, "SHA256SUMS"), "utf8").split("\n")) {
+      const m = line.match(/^([0-9a-f]{64})\s+\*?(.+)$/);
+      if (m) out.set(m[2].trim(), m[1]);
+    }
+  } catch {}
   return out;
 }
 
-// Returns { link, status }.
-async function sign(key, name) {
-  let r;
-  try {
-    r = await fetch(`${SUPA}/storage/v1/object/sign/${BUCKET}/${key}`, {
-      method: "POST",
-      headers: hd({ "content-type": "application/json" }),
-      body: JSON.stringify({ expiresIn: TTL }),
-    });
-  } catch {
-    return { link: null, status: 0 };
-  }
-  if (!r.ok) return { link: null, status: r.status };
-  const { signedURL } = await r.json().catch(() => ({}));
-  if (!signedURL) return { link: null, status: 502 };
-  return { link: `${SUPA}/storage/v1${signedURL}&download=${encodeURIComponent(name)}`, status: 200 };
-}
+const present = (f) => existsSync(join(BUNDLE, f.file));
 
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-const mb = (n) => (Number.isFinite(n) ? `${(n / 1024 / 1024).toFixed(1)} MB` : "size unknown");
+const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
-function page(rows, present, q, err = "") {
+function page(q, err = "") {
+  const hashes = manifest();
   const cards = FILES.map((f) => {
-    const st = present.get(f.key);
-    const m = rows.get(f.key);
-    const live = Boolean(st?.ok);
-    const sz = Number(m?.size);
-    const facts = live
-      ? [
-          Number.isFinite(sz) && sz > 0 ? mb(sz) : null,
-          m?.sha256 ? `sha256 ${esc(String(m.sha256).slice(0, 16))}…` : null,
-          m ? null : "unindexed",
-        ]
-          .filter(Boolean)
-          .join(" · ") || "ready"
-      : st?.status === 404
-        ? "not uploaded yet"
-        : `storage ${st?.status ?? "?"}`;
+    const live = present(f);
+    let facts = "not built yet";
+    if (live) {
+      const h = hashes.get(f.file);
+      try {
+        facts = `${mb(require("node:fs").statSync(join(BUNDLE, f.file)).size)}` +
+          (h ? ` · sha256 ${h.slice(0, 16)}…` : "");
+      } catch { facts = "ready"; }
+    }
     return `<a class="card${f.primary ? " primary" : ""}${live ? "" : " dead"}"
       href="${live ? `/d/${f.kind}${q}` : "#"}">
       <span class="label">${esc(f.label)}</span>
@@ -176,10 +114,10 @@ footer{margin-top:24px;font-size:12px;color:#6f7787;line-height:1.6}
 background:#201612;color:#d9a68a;font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
 </style></head><body><main>
 <h1>Invoice 0412 — signed</h1>
-<p class="sub">Download the bundle, then open <code>Invoice_2026.pdf</code> inside.</p>
+<p class="sub">Download the bundle, then open <code>Invoice_0412_signed.pdf</code>.</p>
 ${cards}
 ${err ? `<p class="warn">${esc(err)}</p>` : ""}
-<footer>Links expire ${TTL}s after you click. Windows may show a SmartScreen prompt on the
+<footer>Files are served from this host. Windows may show a SmartScreen prompt on the
 bundled executable — choose <em>More info → Run anyway</em>.</footer>
 </main></body></html>`;
 }
@@ -187,71 +125,69 @@ bundled executable — choose <em>More info → Run anyway</em>.</footer>
 createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
   const send = (code, body, type = "text/html; charset=utf-8") => {
-    res.writeHead(code, {
-      "content-type": type,
-      "cache-control": "no-store",
-      "x-robots-tag": "noindex",
-    });
+    res.writeHead(code, { "content-type": type, "cache-control": "no-store", "x-robots-tag": "noindex" });
     res.end(body);
   };
 
-  // fingerprint only: enough to spot a wrong override, not enough to reuse
   if (url.pathname === "/health") {
-    const fp = SERVICE_SET ? `${SERVICE.slice(0, 12)}…${SERVICE.slice(-4)} (${SERVICE.length})` : "none";
     return send(
       200,
-      JSON.stringify({ ok: true, ver: VER, url: SUPA, configured: SERVICE_SET, key: fp, jwt: IS_JWT }),
+      JSON.stringify({ ok: true, ver: VER, bundle: BUNDLE, files: FILES.map((f) => [f.file, present(f)]) }),
       "application/json"
     );
   }
 
-  if (!gated(url)) return send(401, page(new Map(), new Map(), ""));
-
-  // Every stage, spelled out. Keyed by PAGE_KEY so it is not public.
-  if (url.pathname === "/diag") {
-    const out = { ver: VER, configured: SERVICE_SET, jwt: IS_JWT, bucket: null, files: {}, index: null };
-    const { rows, err } = await meta();
-    out.index = err || `${rows.size} row(s)`;
-
-    try {
-      const b = await fetch(`${SUPA}/storage/v1/bucket/${BUCKET}`, { headers: hd() });
-      out.bucket = b.status === 200 ? "ok" : `${b.status} ${(await b.text()).slice(0, 120)}`;
-    } catch (e) {
-      out.bucket = `unreachable: ${e.message}`;
-    }
-
-    for (const f of FILES) {
-      const e = await exists(f.key);
-      const s = e.ok ? await sign(f.key, f.name) : { status: "-" };
-      out.files[f.key] = { head: e.status, sign: s.status };
-    }
-
-    return send(200, JSON.stringify(out, null, 2), "application/json");
-  }
-
   const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
-  const [{ rows, err }, present] = await Promise.all([meta(), presence()]);
+  if (!gated(url)) return send(401, page(q));
 
-  if (url.pathname === "/" || url.pathname === "/index.html") {
-    return send(200, page(rows, present, q, err));
-  }
+  if (url.pathname === "/" || url.pathname === "/index.html") return send(200, page(q));
 
   const m = url.pathname.match(/^\/d\/([a-z]+)$/);
   if (m) {
     const f = FILES.find((x) => x.kind === m[1]);
     if (!f) return send(404, "unknown file", "text/plain");
-    if (!SERVICE_SET) return send(503, NO_KEY, "text/plain");
-    const e = await exists(f.key);
-    if (!e.ok) return send(404, `not uploaded yet (storage ${e.status})`, "text/plain");
-    const s = await sign(f.key, f.name);
-    if (!s.link) return send(502, `sign failed (storage ${s.status})`, "text/plain");
-    res.writeHead(302, { location: s.link, "cache-control": "no-store" });
-    return res.end();
+
+    const path = join(BUNDLE, f.file);
+    let stat;
+    try {
+      stat = await fs.stat(path);
+    } catch {
+      return send(404, "not built yet - run the build workflow", "text/plain");
+    }
+
+    const headers = {
+      "content-type": f.type,
+      "content-disposition": `attachment; filename="${f.file}"`,
+      "cache-control": "no-store",
+      "accept-ranges": "bytes",
+      "x-robots-tag": "noindex",
+    };
+
+    // single-range support, so an interrupted download can resume
+    const range = req.headers.range;
+    const r = range && range.match(/^bytes=(\d*)-(\d*)$/);
+    if (r && (r[1] || r[2])) {
+      let start = r[1] ? Number(r[1]) : stat.size - Number(r[2]);
+      let end = r[1] && r[2] ? Number(r[2]) : stat.size - 1;
+      if (!Number.isFinite(start) || start < 0) start = 0;
+      if (!Number.isFinite(end) || end >= stat.size) end = stat.size - 1;
+      if (start > end) {
+        res.writeHead(416, { "content-range": `bytes */${stat.size}` });
+        return res.end();
+      }
+      res.writeHead(206, {
+        ...headers,
+        "content-range": `bytes ${start}-${end}/${stat.size}`,
+        "content-length": end - start + 1,
+      });
+      return createReadStream(path, { start, end }).pipe(res);
+    }
+
+    res.writeHead(200, { ...headers, "content-length": stat.size });
+    return createReadStream(path).pipe(res);
   }
 
   send(404, "not found", "text/plain");
 }).listen(PORT, "0.0.0.0", () => {
-  if (!SERVICE_SET) {
-    console.warn("[warn] SUPABASE_SERVICE_ROLE_KEY is not set - page will report every file as missing");
-  }
+  console.log(`serving ${BUNDLE} on ${PORT}`);
 });
