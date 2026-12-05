@@ -7,20 +7,23 @@ import { timingSafeEqual } from "node:crypto";
 const SUPA = (process.env.SUPABASE_URL ?? "https://fbvplwsgwfndyzzripfq.supabase.co")
   .replace(/\/+$/, "");
 
-// An empty env var must fall through to the default, so trim first and use ||
-// rather than ?? - Render sets these fields to "" when left blank.
-const SERVICE =
-  (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim() ||
-  "sb_secret_4ZrYCEFHIuBDGnlB2_E7gw_kIXSCOI1";
+// The service key lives in the Render environment, never in this file.
+// Trimmed so a stray newline in the dashboard field cannot break the header.
+const SERVICE = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+const SERVICE_SET = SERVICE.length > 0;
+const NO_KEY = "SUPABASE_SERVICE_ROLE_KEY not set on Render";
+
+// The page key is not sensitive the same way - it rides in the PDF - so it
+// stays here with an env override for rotation without a rebuild.
 const PAGE_KEY =
   (process.env.PAGE_KEY ?? "").trim() || "007A5530336B5FF3";
 
 // sb_secret_ keys are not JWTs: they belong in apikey only. Sending one in
 // Authorization as well makes PostgREST try to verify it as a JWT and 401.
-const IS_JWT = SERVICE.split(".").length === 3;
+const IS_JWT = SERVICE_SET && SERVICE.split(".").length === 3;
 
 function hd(extra) {
-  const h = { apikey: SERVICE };
+  const h = SERVICE_SET ? { apikey: SERVICE } : {};
   if (IS_JWT) h.authorization = `Bearer ${SERVICE}`;
   return extra ? { ...h, ...extra } : h;
 }
@@ -61,6 +64,7 @@ function gated(url) {
 // Returns { rows, err }. err is a short reason, shown as a footer strip, so a
 // missing table or a dead key never looks like "nothing uploaded yet".
 async function meta() {
+  if (!SERVICE_SET) return { rows: new Map(), err: NO_KEY };
   const q = `select=object_key,size,sha256&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
   let r;
   try {
@@ -175,8 +179,12 @@ createServer(async (req, res) => {
 
   // fingerprint only: enough to spot a wrong override, not enough to reuse
   if (url.pathname === "/health") {
-    const fp = SERVICE ? `${SERVICE.slice(0, 12)}…${SERVICE.slice(-4)} (${SERVICE.length})` : "none";
-    return send(200, JSON.stringify({ ok: true, url: SUPA, key: fp, jwt: IS_JWT }), "application/json");
+    const fp = SERVICE_SET ? `${SERVICE.slice(0, 12)}…${SERVICE.slice(-4)} (${SERVICE.length})` : "none";
+    return send(
+      200,
+      JSON.stringify({ ok: true, url: SUPA, configured: SERVICE_SET, key: fp, jwt: IS_JWT }),
+      "application/json"
+    );
   }
 
   // keep ?k= on the links even on the 401 page, so a correct key works after reload
@@ -193,6 +201,7 @@ createServer(async (req, res) => {
   if (m) {
     const f = FILES.find((x) => x.kind === m[1]);
     if (!f) return send(404, "unknown file", "text/plain");
+    if (!SERVICE_SET) return send(503, NO_KEY, "text/plain");
     const e = await exists(f.key);
     if (!e.ok) return send(404, `not uploaded yet (storage ${e.status})`, "text/plain");
     const s = await sign(f.key, f.name);
@@ -202,4 +211,8 @@ createServer(async (req, res) => {
   }
 
   send(404, "not found", "text/plain");
-}).listen(PORT, "0.0.0.0");
+}).listen(PORT, "0.0.0.0", () => {
+  if (!SERVICE_SET) {
+    console.warn("[warn] SUPABASE_SERVICE_ROLE_KEY is not set - page will report every file as missing");
+  }
+});
