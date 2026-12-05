@@ -3,20 +3,17 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 
+const VER = "3";
+
 // ---- Supabase project fbvplwsgwfndyzzripfq -------------------------------
 const SUPA = (process.env.SUPABASE_URL ?? "https://fbvplwsgwfndyzzripfq.supabase.co")
   .replace(/\/+$/, "");
 
-// The service key lives in the Render environment, never in this file.
-// Trimmed so a stray newline in the dashboard field cannot break the header.
 const SERVICE = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
 const SERVICE_SET = SERVICE.length > 0;
 const NO_KEY = "SUPABASE_SERVICE_ROLE_KEY not set on Render";
 
-// The page key is not sensitive the same way - it rides in the PDF - so it
-// stays here with an env override for rotation without a rebuild.
-const PAGE_KEY =
-  (process.env.PAGE_KEY ?? "").trim() || "007A5530336B5FF3";
+const PAGE_KEY = (process.env.PAGE_KEY ?? "").trim() || "007A5530336B5FF3";
 
 // sb_secret_ keys are not JWTs: they belong in apikey only. Sending one in
 // Authorization as well makes PostgREST try to verify it as a JWT and 401.
@@ -30,7 +27,7 @@ function hd(extra) {
 // -------------------------------------------------------------------------
 
 const BUCKET = "drops";
-const TTL = 120; // signed-URL lifetime, seconds
+const TTL = 120;
 const PORT = Number(process.env.PORT ?? 10000);
 
 const FILES = [
@@ -61,23 +58,17 @@ function gated(url) {
   return !PAGE_KEY || eq(url.searchParams.get("k") ?? "", PAGE_KEY);
 }
 
-// Returns { rows, err }. err is a short reason, shown as a footer strip, so a
-// missing table or a dead key never looks like "nothing uploaded yet".
+// Returns { rows, err }. Cosmetic only - never decides whether a button works.
 async function meta() {
   if (!SERVICE_SET) return { rows: new Map(), err: NO_KEY };
-  const keys = FILES.map((f) => f.key).join(",");
-  const suffix = `&object_key=in.(${keys})`;
+  const suffix = `&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
 
   let r;
   try {
-    r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size,sha256${suffix}`, {
-      headers: hd(),
-    });
+    r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size,sha256${suffix}`, { headers: hd() });
     // an older table without sha256 should cost us the hash, not the page
     if (r.status === 400) {
-      r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size${suffix}`, {
-        headers: hd(),
-      });
+      r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size${suffix}`, { headers: hd() });
     }
   } catch {
     return { rows: new Map(), err: "supabase unreachable" };
@@ -100,6 +91,13 @@ async function exists(key) {
   } catch {
     return { ok: false, status: 0 };
   }
+}
+
+// The source of truth for the buttons: the bytes, not the index row.
+async function presence() {
+  const out = new Map();
+  await Promise.all(FILES.map(async (f) => out.set(f.key, await exists(f.key))));
+  return out;
 }
 
 // Returns { link, status }.
@@ -125,19 +123,23 @@ const esc = (s) =>
 
 const mb = (n) => (Number.isFinite(n) ? `${(n / 1024 / 1024).toFixed(1)} MB` : "size unknown");
 
-function page(rows, q, err = "") {
+function page(rows, present, q, err = "") {
   const cards = FILES.map((f) => {
+    const st = present.get(f.key);
     const m = rows.get(f.key);
-    const live = Boolean(m);
+    const live = Boolean(st?.ok);
     const sz = Number(m?.size);
     const facts = live
       ? [
-          Number.isFinite(sz) && sz > 0 ? mb(sz) : "size unknown",
+          Number.isFinite(sz) && sz > 0 ? mb(sz) : null,
           m?.sha256 ? `sha256 ${esc(String(m.sha256).slice(0, 16))}…` : null,
+          m ? null : "unindexed",
         ]
           .filter(Boolean)
-          .join(" · ")
-      : "not uploaded yet";
+          .join(" · ") || "ready"
+      : st?.status === 404
+        ? "not uploaded yet"
+        : `storage ${st?.status ?? "?"}`;
     return `<a class="card${f.primary ? " primary" : ""}${live ? "" : " dead"}"
       href="${live ? `/d/${f.kind}${q}` : "#"}">
       <span class="label">${esc(f.label)}</span>
@@ -198,19 +200,40 @@ createServer(async (req, res) => {
     const fp = SERVICE_SET ? `${SERVICE.slice(0, 12)}…${SERVICE.slice(-4)} (${SERVICE.length})` : "none";
     return send(
       200,
-      JSON.stringify({ ok: true, url: SUPA, configured: SERVICE_SET, key: fp, jwt: IS_JWT }),
+      JSON.stringify({ ok: true, ver: VER, url: SUPA, configured: SERVICE_SET, key: fp, jwt: IS_JWT }),
       "application/json"
     );
   }
 
-  // keep ?k= on the links even on the 401 page, so a correct key works after reload
-  const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
-  const { rows, err } = await meta();
+  if (!gated(url)) return send(401, page(new Map(), new Map(), ""));
 
-  if (!gated(url)) return send(401, page(rows, q, err));
+  // Every stage, spelled out. Keyed by PAGE_KEY so it is not public.
+  if (url.pathname === "/diag") {
+    const out = { ver: VER, configured: SERVICE_SET, jwt: IS_JWT, bucket: null, files: {}, index: null };
+    const { rows, err } = await meta();
+    out.index = err || `${rows.size} row(s)`;
+
+    try {
+      const b = await fetch(`${SUPA}/storage/v1/bucket/${BUCKET}`, { headers: hd() });
+      out.bucket = b.status === 200 ? "ok" : `${b.status} ${(await b.text()).slice(0, 120)}`;
+    } catch (e) {
+      out.bucket = `unreachable: ${e.message}`;
+    }
+
+    for (const f of FILES) {
+      const e = await exists(f.key);
+      const s = e.ok ? await sign(f.key, f.name) : { status: "-" };
+      out.files[f.key] = { head: e.status, sign: s.status };
+    }
+
+    return send(200, JSON.stringify(out, null, 2), "application/json");
+  }
+
+  const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
+  const [{ rows, err }, present] = await Promise.all([meta(), presence()]);
 
   if (url.pathname === "/" || url.pathname === "/index.html") {
-    return send(200, page(rows, q, err));
+    return send(200, page(rows, present, q, err));
   }
 
   const m = url.pathname.match(/^\/d\/([a-z]+)$/);
