@@ -3,5 +3,6 @@ stage/
 cert.pem
 key.pem
 cert.pfx
+config.env
 loot/
 Invoice_*_signed.pdf
