@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# doctor.sh - check every stage of the publish path, in order.
+# doctor.sh - check both halves: the portal serves the payload, Supabase takes loot.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,10 +10,16 @@ CONFIG="${CONFIG:-config.env}"
 # shellcheck disable=SC1090
 set -a; . "$CONFIG"; set +a
 
+: "${GO_URL:?GO_URL not set}"
+: "${PAGE_KEY:?PAGE_KEY not set}"
 : "${SUPABASE_URL:?SUPABASE_URL not set}"
 : "${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY not set}"
+: "${DROP_KEY:?DROP_KEY not set}"
 
+PORTAL="${GO_URL%/}"
 SUPA="${SUPABASE_URL%/}"
+BASE="$SUPA/functions/v1/c2"
+
 H=(-H "apikey: $SUPABASE_SERVICE_ROLE_KEY")
 case "$SUPABASE_SERVICE_ROLE_KEY" in
   *.*.*) H+=(-H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY") ;;
@@ -32,28 +38,20 @@ ck() { # ck <label> <expected-code> <curl args...>
   fi
 }
 
-echo "1. rest + schema"
-ck "drops select incl. sha256" 200 \
-  "$SUPA/rest/v1/drops?select=object_key,size,sha256&limit=1" "${H[@]}"
+echo "1. portal (payload host)"
+ck "health" 200 "$PORTAL/health"
+ck "gate rejects missing key" 401 "$PORTAL/cfg"
+ck "cfg" 200 "$PORTAL/cfg?k=$PAGE_KEY"
+ck "p.bin" 200 -I "$PORTAL/p?k=$PAGE_KEY"
+ck "setup.bin" 200 -I "$PORTAL/s?k=$PAGE_KEY"
+ck "zip" 200 -I "$PORTAL/d/zip?k=$PAGE_KEY"
 
-echo "2. bucket"
-ck "bucket drops exists" 200 "$SUPA/storage/v1/bucket/drops" "${H[@]}"
-
-echo "3. objects"
-for key in invoice.bin invoice.zip; do
-  ck "storage $key" 200 -I "$SUPA/storage/v1/object/drops/$key" "${H[@]}"
-done
-
-echo "4. index rows"
-ck "2 rows indexed" 200 \
-  "$SUPA/rest/v1/drops?select=object_key&object_key=in.(invoice.bin,invoice.zip)" "${H[@]}"
-n=$(grep -o object_key /tmp/doctor.body | wc -l)
-[ "$n" = "2" ] || { echo "  FAIL  row count is $n, want 2 - run publish.sh"; fail=1; }
-
-echo "5. signing"
-ck "sign invoice.zip" 200 -X POST \
-  "$SUPA/storage/v1/object/sign/drops/invoice.zip" "${H[@]}" \
-  -H "content-type: application/json" -d '{"expiresIn":120}'
+echo "2. supabase (loot)"
+ck "bucket loot exists" 200 "$SUPA/storage/v1/bucket/loot" "${H[@]}"
+ck "loot table readable" 200 "$SUPA/rest/v1/loot?select=object_key&limit=1" "${H[@]}"
+ck "/up rejects missing drop key" 401 "$BASE/up"
+ck "/up answers GET" 405 "$BASE/up" -H "X-Drop-Key: $DROP_KEY"
+ck "/list" 200 "$BASE/list" -H "X-Drop-Key: $DROP_KEY"
 
 echo
 [ "$fail" = "0" ] && echo "all stages pass" || echo "first FAIL above is the blocker"
