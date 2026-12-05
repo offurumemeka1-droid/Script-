@@ -13,3 +13,5 @@ services:
         value: https://fbvplwsgwfndyzzripfq.supabase.co
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
+      - key: PAGE_KEY
+        sync: false
