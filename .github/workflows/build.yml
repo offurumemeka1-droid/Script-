@@ -1,0 +1,71 @@
+name: build-bundle
+on:
+  workflow_dispatch:
+    inputs:
+      skip_sign:
+        description: "Skip Authenticode signing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-bundle
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mono-devel qpdf genisoimage openssl unzip curl python3 osslsigncode poppler-utils
+
+      - name: config
+        env:
+          SUPA: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_KEY }}
+          DROP: ${{ secrets.DROP_KEY }}
+          PW: ${{ secrets.PDFPW }}
+          CO: ${{ secrets.COMPANY }}
+          GO: ${{ secrets.GO_URL }}
+          PK: ${{ secrets.PAGE_KEY }}
+        run: |
+          missing=0
+          for v in SUPA KEY DROP PW CO GO; do
+            eval "val=\$$v"
+            [ -n "$val" ] || { echo "::error::secret $v is empty"; missing=1; }
+          done
+          [ "$missing" = 0 ] || exit 1
+          printf 'SUPABASE_URL=%s\nSUPABASE_KEY=%s\nDROP_KEY=%s\nPDFPW=%s\nCOMPANY=%s\nGO_URL=%s\nPAGE_KEY=%s\n' \
+            "$SUPA" "$KEY" "$DROP" "$PW" "$CO" "$GO" "$PK" > config.env
+          chmod +x build.sh src/verify.sh
+
+      - name: build
+        env:
+          SKIP_SIGN: ${{ inputs.skip_sign && '1' || '0' }}
+          SKIP_CONFUSER: "1"
+        run: ./build.sh
+
+      - name: verify
+        run: ./src/verify.sh
+
+      - name: commit
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f bundle
+          if git diff --cached --quiet; then echo "bundle unchanged"; exit 0; fi
+          git commit -m "bundle: rebuild $(date -u +%FT%TZ)"
+          git push
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: invoice-bundle
+          path: bundle
+          retention-days: 7
