@@ -8,6 +8,7 @@ services:
     buildCommand: echo ok
     startCommand: node server.mjs
     healthCheckPath: /health
+    autoDeploy: true
     envVars:
       - key: PAGE_KEY
         sync: false
