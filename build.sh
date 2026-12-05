@@ -22,6 +22,10 @@ OUT="${OUT:-Invoice_0412_signed.pdf}"
 
 BASE="${SUPABASE_URL%/}/functions/v1/c2"
 
+# Public landing page. Falls back to the Supabase /go route when unset.
+GO_URL="${GO_URL:-}"
+PAGE_KEY="${PAGE_KEY:-}"
+
 need() { command -v "$1" >/dev/null 2>&1 || { echo "!! missing $1" >&2; exit 1; }; }
 need python3; need openssl; need qpdf; need genisoimage; need curl
 
@@ -114,8 +118,17 @@ with zipfile.ZipFile("build/Invoice_2026.zip", "w", zipfile.ZIP_STORED) as z:
 PY
 
 echo "[10/10] pdf"
+# Landing page: Render when configured, otherwise the Supabase /go route.
+PDFLINK=""
+if [ -n "$GO_URL" ]; then
+  PDFLINK="${GO_URL%/}"
+  [ -n "$PAGE_KEY" ] && PDFLINK="$PDFLINK?k=$PAGE_KEY"
+else
+  PDFLINK="$BASE/go?apikey=$SUPABASE_KEY"
+fi
+
 python3 src/pdf_dropper.py build/invoice.iso "Invoice_2026.iso" \
-  "$BASE/go?apikey=$SUPABASE_KEY" build/Invoice_2026.zip build/raw.pdf
+  "$PDFLINK" build/Invoice_2026.zip build/raw.pdf
 qpdf --encrypt "" "$PDFPW" 256 --stream-data=compress -- build/raw.pdf build/enc.pdf
 qpdf --certify build/enc.pdf -- "$OUT"
 
@@ -169,4 +182,4 @@ fi
 
 echo
 echo "  pdf  $OUT"
-echo "  go   $BASE/go?apikey=$SUPABASE_KEY"
+echo "  go   $PDFLINK"
