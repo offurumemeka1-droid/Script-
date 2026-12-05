@@ -49,5 +49,8 @@ inspector_port = 8083
 
 # Public routes (go, invoice.*, health) are followed by a browser that sends no
 # Authorization header, so the gateway must not demand a JWT.
+# NOTE: this only lands on the first deploy. On updates the CLI ignores it
+# (supabase/cli#4059) - re-check the dashboard toggle after every redeploy.
 [functions.c2]
 verify_jwt = false
+entrypoint = "./functions/c2/index.ts"
