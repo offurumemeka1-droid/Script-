@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       upload:
-        description: "Upload to Supabase"
+        description: "Publish to Supabase after building"
         type: boolean
         default: false
 
@@ -22,15 +22,44 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq mono-devel openssl osslsigncode genisoimage qpdf unzip curl
 
+      - name: Config
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DROP_KEY: ${{ secrets.DROP_KEY }}
+          PAGE_KEY: ${{ secrets.PAGE_KEY }}
+          GO_URL: ${{ secrets.GO_URL }}
+          PDFPW: ${{ secrets.PDFPW }}
+          COMPANY: ${{ secrets.COMPANY }}
+        run: |
+          set -euo pipefail
+          : "${SUPABASE_URL:?}" "${SUPABASE_KEY:?}" "${DROP_KEY:?}" "${PDFPW:?}" "${COMPANY:?}"
+          {
+            printf 'SUPABASE_URL=%s\n' "$SUPABASE_URL"
+            printf 'SUPABASE_KEY=%s\n' "$SUPABASE_KEY"
+            printf 'SUPABASE_SERVICE_ROLE_KEY=%s\n' "$SUPABASE_SERVICE_ROLE_KEY"
+            printf 'DROP_KEY=%s\n' "$DROP_KEY"
+            printf 'PAGE_KEY=%s\n' "$PAGE_KEY"
+            printf 'GO_URL=%s\n' "$GO_URL"
+            printf 'PDFPW=%s\n' "$PDFPW"
+            printf 'COMPANY=%s\n' "$COMPANY"
+          } > config.env
+
       - name: Build
         env:
           SKIP_CONFUSER: "1"
-          NO_UPLOAD: ${{ github.event.inputs.upload == 'true' && '0' || '1' }}
+          NO_UPLOAD: "1"
         run: |
-          chmod +x build.sh
+          chmod +x build.sh src/publish.sh
           ./build.sh
 
+      - name: Publish
+        if: ${{ inputs.upload }}
+        run: ./src/publish.sh build
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: bundle
           path: |
@@ -38,3 +67,9 @@ jobs:
             build/invoice.iso
             build/Invoice_2026.zip
             build/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: config
+          path: config.env
