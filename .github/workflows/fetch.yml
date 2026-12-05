@@ -1,0 +1,38 @@
+name: fetch-bundle
+on:
+  workflow_dispatch:
+    inputs:
+      extras:
+        description: "Also fetch p.bin and setup.bin"
+        type: boolean
+        default: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: config
+        env:
+          SUPA: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          {
+            echo "SUPABASE_URL=$SUPA"
+            echo "SUPABASE_SERVICE_ROLE_KEY=$KEY"
+          } > config.env
+
+      - name: fetch
+        env:
+          EXTRAS: ${{ inputs.extras && '1' || '0' }}
+        run: |
+          chmod +x src/fetch.sh
+          CONFIG=config.env ./src/fetch.sh incoming
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: invoice-bundle
+          path: incoming/
+          if-no-files-found: warn
