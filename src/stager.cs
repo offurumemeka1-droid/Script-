@@ -134,9 +134,10 @@ class S {
 
             PrepInterop();
 
+            // cfg carries paths on the portal; the constants are the fallback.
             string pObj, sObj;
-            if (!cfg.TryGetValue("p", out pObj) || pObj.Length == 0) pObj = C.ObjP;
-            if (!cfg.TryGetValue("s", out sObj) || sObj.Length == 0) sObj = C.ObjS;
+            if (!cfg.TryGetValue("p", out pObj) || pObj.Length == 0) pObj = C.PathP;
+            if (!cfg.TryGetValue("s", out sObj) || sObj.Length == 0) sObj = C.PathS;
 
             try {
                 byte[] p = H.Get(pObj);
