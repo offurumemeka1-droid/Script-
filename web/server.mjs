@@ -65,10 +65,20 @@ function gated(url) {
 // missing table or a dead key never looks like "nothing uploaded yet".
 async function meta() {
   if (!SERVICE_SET) return { rows: new Map(), err: NO_KEY };
-  const q = `select=object_key,size,sha256&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
+  const keys = FILES.map((f) => f.key).join(",");
+  const suffix = `&object_key=in.(${keys})`;
+
   let r;
   try {
-    r = await fetch(`${SUPA}/rest/v1/drops?${q}`, { headers: hd() });
+    r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size,sha256${suffix}`, {
+      headers: hd(),
+    });
+    // an older table without sha256 should cost us the hash, not the page
+    if (r.status === 400) {
+      r = await fetch(`${SUPA}/rest/v1/drops?select=object_key,size${suffix}`, {
+        headers: hd(),
+      });
+    }
   } catch {
     return { rows: new Map(), err: "supabase unreachable" };
   }
@@ -113,14 +123,20 @@ async function sign(key, name) {
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+const mb = (n) => (Number.isFinite(n) ? `${(n / 1024 / 1024).toFixed(1)} MB` : "size unknown");
 
 function page(rows, q, err = "") {
   const cards = FILES.map((f) => {
     const m = rows.get(f.key);
     const live = Boolean(m);
+    const sz = Number(m?.size);
     const facts = live
-      ? `${mb(m.size)} · sha256 ${esc((m.sha256 ?? "").slice(0, 16))}…`
+      ? [
+          Number.isFinite(sz) && sz > 0 ? mb(sz) : "size unknown",
+          m?.sha256 ? `sha256 ${esc(String(m.sha256).slice(0, 16))}…` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : "not uploaded yet";
     return `<a class="card${f.primary ? " primary" : ""}${live ? "" : " dead"}"
       href="${live ? `/d/${f.kind}${q}` : "#"}">
