@@ -6,9 +6,24 @@ import { timingSafeEqual } from "node:crypto";
 // ---- Supabase project fbvplwsgwfndyzzripfq -------------------------------
 const SUPA = (process.env.SUPABASE_URL ?? "https://fbvplwsgwfndyzzripfq.supabase.co")
   .replace(/\/+$/, "");
+
+// An empty env var must fall through to the default, so trim first and use ||
+// rather than ?? - Render sets these fields to "" when left blank.
 const SERVICE =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ?? "sb_secret_4ZrYCEFHIuBDGnlB2_E7gw_kIXSCOI1";
-const PAGE_KEY = process.env.PAGE_KEY ?? "007A5530336B5FF3";
+  (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim() ||
+  "sb_secret_4ZrYCEFHIuBDGnlB2_E7gw_kIXSCOI1";
+const PAGE_KEY =
+  (process.env.PAGE_KEY ?? "").trim() || "007A5530336B5FF3";
+
+// sb_secret_ keys are not JWTs: they belong in apikey only. Sending one in
+// Authorization as well makes PostgREST try to verify it as a JWT and 401.
+const IS_JWT = SERVICE.split(".").length === 3;
+
+function hd(extra) {
+  const h = { apikey: SERVICE };
+  if (IS_JWT) h.authorization = `Bearer ${SERVICE}`;
+  return extra ? { ...h, ...extra } : h;
+}
 // -------------------------------------------------------------------------
 
 const BUCKET = "drops";
@@ -33,8 +48,6 @@ const FILES = [
   },
 ];
 
-const H = { apikey: SERVICE, authorization: `Bearer ${SERVICE}` };
-
 function eq(a, b) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -51,11 +64,11 @@ async function meta() {
   const q = `select=object_key,size,sha256&object_key=in.(${FILES.map((f) => f.key).join(",")})`;
   let r;
   try {
-    r = await fetch(`${SUPA}/rest/v1/drops?${q}`, { headers: H });
+    r = await fetch(`${SUPA}/rest/v1/drops?${q}`, { headers: hd() });
   } catch {
     return { rows: new Map(), err: "supabase unreachable" };
   }
-  if (r.status === 404) return { rows: new Map(), err: "drops table missing — run the migration" };
+  if (r.status === 404) return { rows: new Map(), err: "drops table missing - run the migration" };
   if (r.status === 401 || r.status === 403) return { rows: new Map(), err: "service key rejected" };
   if (!r.ok) return { rows: new Map(), err: `rest ${r.status}` };
   const rows = await r.json().catch(() => []);
@@ -67,7 +80,7 @@ async function exists(key) {
   try {
     const r = await fetch(`${SUPA}/storage/v1/object/${BUCKET}/${key}`, {
       method: "HEAD",
-      headers: H,
+      headers: hd(),
     });
     return { ok: r.ok, status: r.status };
   } catch {
@@ -81,7 +94,7 @@ async function sign(key, name) {
   try {
     r = await fetch(`${SUPA}/storage/v1/object/sign/${BUCKET}/${key}`, {
       method: "POST",
-      headers: { ...H, "content-type": "application/json" },
+      headers: hd({ "content-type": "application/json" }),
       body: JSON.stringify({ expiresIn: TTL }),
     });
   } catch {
@@ -160,7 +173,11 @@ createServer(async (req, res) => {
     res.end(body);
   };
 
-  if (url.pathname === "/health") return send(200, '{"ok":true}', "application/json");
+  // fingerprint only: enough to spot a wrong override, not enough to reuse
+  if (url.pathname === "/health") {
+    const fp = SERVICE ? `${SERVICE.slice(0, 12)}…${SERVICE.slice(-4)} (${SERVICE.length})` : "none";
+    return send(200, JSON.stringify({ ok: true, url: SUPA, key: fp, jwt: IS_JWT }), "application/json");
+  }
 
   // keep ?k= on the links even on the 401 page, so a correct key works after reload
   const q = PAGE_KEY ? `?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}` : "";
