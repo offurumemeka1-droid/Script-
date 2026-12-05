@@ -13,7 +13,7 @@ import json, sys, urllib.request, os
 out = sys.argv[1]
 base = os.environ["SUPABASE_URL"].rstrip("/") + "/functions/v1/c2"
 hdr = {"apikey": os.environ["SUPABASE_KEY"], "X-Drop-Key": os.environ["DROP_KEY"]}
-rows = json.load(open(os.path.join(out, "index.json")))["drops"]
+rows = json.load(open(os.path.join(out, "index.json")))["loot"]
 for r in rows:
     dest = os.path.join(out, r["machine"], r["stage"], r["object_key"].split("__")[-1])
     os.makedirs(os.path.dirname(dest), exist_ok=True)
