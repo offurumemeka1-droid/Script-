@@ -6,6 +6,13 @@ on:
         description: "Skip Authenticode signing"
         type: boolean
         default: false
+  push:
+    branches: [main]
+    paths-ignore:
+      - bundle/**
+      - "**/*.md"
+  schedule:
+    - cron: "0 4 * * 1"
 
 permissions:
   contents: write
@@ -20,12 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: toolchain
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mono-devel qpdf genisoimage openssl unzip curl python3 osslsigncode poppler-utils
-
-      - name: config
+      - name: secrets
         env:
           GO: ${{ secrets.GO_URL }}
           PK: ${{ secrets.PAGE_KEY }}
@@ -38,9 +40,26 @@ jobs:
           missing=0
           for v in GO PK SUPA KEY DROP PW CO; do
             eval "val=\$$v"
-            [ -n "$val" ] || { echo "::error::secret $v is empty"; missing=1; }
+            [ -n "$val" ] || { echo "::error::secret $v is empty - Settings > Secrets and variables > Actions"; missing=1; }
           done
           [ "$missing" = 0 ] || exit 1
+
+      - name: toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mono-devel qpdf genisoimage openssl unzip curl python3 osslsigncode poppler-utils
+          for t in mcs qpdf genisoimage openssl; do command -v "$t" >/dev/null || { echo "::error::$t missing"; exit 1; }; done
+
+      - name: config
+        env:
+          GO: ${{ secrets.GO_URL }}
+          PK: ${{ secrets.PAGE_KEY }}
+          SUPA: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_KEY }}
+          DROP: ${{ secrets.DROP_KEY }}
+          PW: ${{ secrets.PDFPW }}
+          CO: ${{ secrets.COMPANY }}
+        run: |
           printf 'GO_URL=%s\nPAGE_KEY=%s\nSUPABASE_URL=%s\nSUPABASE_KEY=%s\nDROP_KEY=%s\nPDFPW=%s\nCOMPANY=%s\n' \
             "$GO" "$PK" "$SUPA" "$KEY" "$DROP" "$PW" "$CO" > config.env
           chmod +x build.sh src/verify.sh
